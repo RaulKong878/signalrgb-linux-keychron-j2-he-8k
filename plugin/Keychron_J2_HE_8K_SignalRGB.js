@@ -1,5 +1,5 @@
 export function Name() { return "Keychron J2 HE 8K (QMK Native RGB)"; }
-export function Version() { return "2.0.0"; }
+export function Version() { return "2.2.0"; }
 export function VendorId() { return 0x3434; }
 export function ProductId() { return 0x0416; }
 export function Publisher() { return "Antigravity / QMKKeychron Port"; }
@@ -28,9 +28,9 @@ export function ControllableParameters() {
 const TOTAL_LEDS = 94;
 const LEDS_PER_PACKET = 9;
 const PER_KEY_EFFECT_FALLBACK = 23;
-const MIN_FRAME_INTERVAL_MS = 40;   // ~25 FPS cap to keep 8K HE MCU responsive
-const MODE_CHECK_INTERVAL_MS = 3000; // Re-assert per-key mode if keyboard reverted
-const FULL_SYNC_INTERVAL_MS = 2000;  // Periodic full frame refresh
+const MIN_FRAME_INTERVAL_MS = 100;   // 10 FPS gentle pacing to avoid USB resets on 8K HE MCU
+const FULL_SYNC_INTERVAL_MS = 10000; // Gentle full refresh every 10s
+const MODE_CHECK_INTERVAL_MS = 30000; // Gentle mode check every 30s
 
 const vKeys = Array.from({ length: TOTAL_LEDS }, (_, i) => i);
 
@@ -84,7 +84,7 @@ export function Validate(endpoint) {
 	return endpoint.interface === 1 && endpoint.usage_page === 0xff60;
 }
 
-function drainInput(maxReads = 32) {
+function drainInput(maxReads = 16) {
 	for (let i = 0; i < maxReads; i++) {
 		device.read([0x00], 32, 0);
 		if (device.getLastReadSize() <= 0) break;
@@ -92,13 +92,20 @@ function drainInput(maxReads = 32) {
 }
 
 function viaXfer(bytes, waitMs = 10) {
-	drainInput();
+	drainInput(8);
 	const pkt = [0x00].concat(bytes);
 	while (pkt.length < 33) pkt.push(0x00);
 	device.write(pkt, 33);
 	if (waitMs > 0) device.pause(waitMs);
-	const resp = device.read([0x00], 32, 25);
-	return resp;
+	const expectedCmd = bytes[0];
+	for (let attempt = 0; attempt < 5; attempt++) {
+		const resp = device.read([0x00], 32, 25);
+		if (!resp || device.getLastReadSize() <= 0) break;
+		if ((resp.length >= 5 && resp[1] === expectedCmd) || (resp.length >= 4 && resp[0] === expectedCmd)) {
+			return resp;
+		}
+	}
+	return null;
 }
 
 function parseViaValue(r, expectedCmd) {
@@ -109,24 +116,24 @@ function parseViaValue(r, expectedCmd) {
 }
 
 function cmdGetRgbMode() {
-	return parseViaValue(viaXfer([0x08, 0x03, 0x02], 6), 0x08);
+	return parseViaValue(viaXfer([0x08, 0x03, 0x02], 8), 0x08);
 }
 
 function cmdGetBrightness() {
-	return parseViaValue(viaXfer([0x08, 0x03, 0x01], 6), 0x08);
+	return parseViaValue(viaXfer([0x08, 0x03, 0x01], 8), 0x08);
 }
 
 function cmdSetRgbMode(mode) {
-	viaXfer([0x07, 0x03, 0x02, mode & 0xff], 6);
+	viaXfer([0x07, 0x03, 0x02, mode & 0xff], 8);
 }
 
 function cmdSetBrightness(bri) {
-	viaXfer([0x07, 0x03, 0x01, bri & 0xff], 4);
+	viaXfer([0x07, 0x03, 0x01, bri & 0xff], 6);
 }
 
 function enablePerKeySolid() {
 	cmdSetRgbMode(perKeyMode);
-	viaXfer([0xa8, 0x08, 0x00], 8); // KEYCHRON_RGB_PER_KEY_SET_TYPE = SOLID
+	viaXfer([0xa8, 0x08, 0x00], 10); // KEYCHRON_RGB_PER_KEY_SET_TYPE = SOLID
 }
 
 function probePerKeyEffect() {
@@ -162,7 +169,7 @@ export function Initialize() {
 		cmdSetBrightness(0xff);
 	}
 	enablePerKeySolid();
-	device.log(`Keychron J2 HE 8K initialized v2.0.0 (perKeyMode=${perKeyMode}, savedMode=${savedMode}, leds=${TOTAL_LEDS})`);
+	device.log(`Keychron J2 HE 8K initialized v2.2.0 (perKeyMode=${perKeyMode}, savedMode=${savedMode}, leds=${TOTAL_LEDS})`);
 }
 
 export function Render() {
@@ -277,8 +284,8 @@ function sendColors(overrideColor, forceFull = true) {
 		}
 		while (pkt.length < 33) pkt.push(0x00);
 		device.write(pkt, 33);
-		// Read the mandatory 32-byte Raw HID ACK immediately to prevent IN-endpoint overflow & USB resets
-		device.read([0x00], 32, 8);
+		device.pause(1);
+		device.read([0x00], 32, 20);
 	}
 
 	lastHsvData = hsvData;
